@@ -242,6 +242,39 @@ var _ = Describe("Deployment Test", func() {
 
 	})
 
+	When("Rollouts deployment already exists and systemCATrust is enabled", func() {
+
+		It("should update the existing Deployment in place instead of deleting it", func() {
+			By("creating a basic Rollout Deployment without the trusted CA volume")
+			existingDeployment, err := deploymentCR(DefaultArgoRolloutsResourceName, a.Namespace, DefaultArgoRolloutsResourceName, []string{"plugin-bin", "tmp"}, "linux", DefaultArgoRolloutsResourceName, a)
+			Expect(err).ToNot(HaveOccurred())
+			existingDeployment.UID = "original-deployment"
+			Expect(r.Client.Create(ctx, existingDeployment)).To(Succeed())
+
+			By("enabling systemCATrust on the RolloutManager")
+			a.Spec.SystemCATrust = &v1alpha1.SystemCATrustSpec{
+				ConfigMapName: "trusted-ca-bundle",
+			}
+			Expect(r.Client.Update(ctx, &a)).To(Succeed())
+
+			By("calling reconcileRolloutsDeployment")
+			Expect(r.reconcileRolloutsDeployment(ctx, a, *sa)).To(Succeed())
+
+			By("verifying the Deployment was updated in place with the trusted CA volume")
+			fetchedDeployment := &appsv1.Deployment{}
+			Expect(fetchObject(ctx, r.Client, a.Namespace, DefaultArgoRolloutsResourceName, fetchedDeployment)).To(Succeed())
+			Expect(fetchedDeployment.ObjectMeta.UID).To(Equal(types.UID("original-deployment")), "Deployment should be updated, not deleted/recreated")
+			Expect(fetchedDeployment.Spec.Template.Spec.Volumes).To(HaveLen(3))
+			Expect(fetchedDeployment.Spec.Template.Spec.Volumes).To(ContainElement(HaveField("Name", TrustedCAVolumeName)))
+			Expect(fetchedDeployment.Spec.Template.Spec.Containers[0].VolumeMounts).To(ContainElement(corev1.VolumeMount{
+				Name:      TrustedCAVolumeName,
+				MountPath: TrustedCAMountPath,
+				ReadOnly:  true,
+			}))
+		})
+
+	})
+
 	When("the deployment has not changed", func() {
 		It("should not report any difference, both before and after normalization", func() {
 
@@ -590,6 +623,40 @@ var _ = Describe("generateDesiredRolloutsDeployment tests", func() {
 					EmptyDir: &corev1.EmptyDirVolumeSource{},
 				},
 			}))
+		})
+
+		It("should mount systemCATrust ConfigMap as trusted-ca volume", func() {
+			optional := false
+			defaultMode := corev1.ConfigMapVolumeSourceDefaultMode
+			cr.Spec.SystemCATrust = &v1alpha1.SystemCATrustSpec{
+				ConfigMapName: "custom-ca-bundle",
+			}
+			deployment, err := generateDesiredRolloutsDeployment(cr, sa)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(deployment.Spec.Template.Spec.Volumes).To(HaveLen(3))
+			Expect(deployment.Spec.Template.Spec.Volumes).To(ContainElement(corev1.Volume{
+				Name: TrustedCAVolumeName,
+				VolumeSource: corev1.VolumeSource{
+					ConfigMap: &corev1.ConfigMapVolumeSource{
+						LocalObjectReference: corev1.LocalObjectReference{Name: "custom-ca-bundle"},
+						Items: []corev1.KeyToPath{
+							{Key: DefaultTrustedCAConfigMapKey, Path: TrustedCAFileName},
+						},
+						DefaultMode: &defaultMode,
+						Optional:    &optional,
+					},
+				},
+			}))
+			Expect(deployment.Spec.Template.Spec.Containers[0].VolumeMounts).To(ContainElement(corev1.VolumeMount{
+				Name:      TrustedCAVolumeName,
+				MountPath: TrustedCAMountPath,
+				ReadOnly:  true,
+			}))
+
+			normalized, err := normalizeDeployment(deployment, cr)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(normalized.Spec.Template.Spec.Volumes).To(HaveLen(3))
+			Expect(normalized.Spec.Template.Spec.Containers[0].VolumeMounts).To(HaveLen(3))
 		})
 
 		It("should set the image pull secret pod template annotation only while the SA references the propagated secret", func() {

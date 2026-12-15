@@ -63,4 +63,16 @@ const (
 	// references the propagated pull secret. Kubernetes copies ServiceAccount imagePullSecrets into a pod only at
 	// creation, so adding/removing this annotation rolls the pods to pick up the change.
 	RolloutManagerImagePullSecretAnnotation = "operator.argoproj.io/image-pull-secret"
+
+	// TrustedCAVolumeName is the volume that mounts additional CA certificates into the controller.
+	TrustedCAVolumeName = "trusted-ca"
+
+	// TrustedCAMountPath is the RHEL/OpenShift system trust store directory used by the controller image.
+	TrustedCAMountPath = "/etc/pki/ca-trust/extracted/pem"
+
+	// TrustedCAFileName is the PEM file name expected under TrustedCAMountPath.
+	TrustedCAFileName = "tls-ca-bundle.pem"
+
+	// DefaultTrustedCAConfigMapKey is the OpenShift inject-trusted-cabundle ConfigMap key.
+	DefaultTrustedCAConfigMapKey = "ca-bundle.crt"
 )
