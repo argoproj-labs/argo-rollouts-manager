@@ -300,6 +300,28 @@ spec:
                 - IfNotPresent
                 - Never
                 type: string
+              systemCATrust:
+                description: |-
+                  SystemCATrust configures additional CA certificates for the Rollouts controller.
+                  On RHEL-based images (OpenShift GitOps), the bundle is mounted at
+                  /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem so HTTPS calls through a
+                  TLS-intercepting proxy (webmetric providers, plugins) can verify certificates.
+                properties:
+                  configMapKey:
+                    description: |-
+                      ConfigMapKey is the key in the ConfigMap that holds the PEM-encoded CA bundle.
+                      Defaults to "ca-bundle.crt" (OpenShift trusted CA bundle injection).
+                    type: string
+                  configMapName:
+                    description: |-
+                      ConfigMapName is the name of a ConfigMap in the RolloutManager namespace that contains a CA bundle.
+                      For OpenShift, create a ConfigMap labeled with config.openshift.io/inject-trusted-cabundle: "true"
+                      and reference it here (the injected key is typically ca-bundle.crt).
+                    minLength: 1
+                    type: string
+                required:
+                - configMapName
+                type: object
               namespaceScoped:
                 description: NamespaceScoped lets you specify if RolloutManager has
                   to watch a namespace or the whole cluster

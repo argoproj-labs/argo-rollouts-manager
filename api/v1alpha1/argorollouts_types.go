@@ -66,6 +66,27 @@ type RolloutManagerSpec struct {
 	// +kubebuilder:validation:Enum=Always;IfNotPresent;Never
 	// +optional
 	ImagePullPolicy corev1.PullPolicy `json:"imagePullPolicy,omitempty"`
+
+	// SystemCATrust configures additional CA certificates for the Rollouts controller.
+	// On RHEL-based images (OpenShift GitOps), the bundle is mounted at
+	// /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem so HTTPS calls through a
+	// TLS-intercepting proxy (webmetric providers, plugins) can verify certificates.
+	// +optional
+	SystemCATrust *SystemCATrustSpec `json:"systemCATrust,omitempty"`
+}
+
+// SystemCATrustSpec defines additional CA certificates trusted by the Rollouts controller.
+type SystemCATrustSpec struct {
+	// ConfigMapName is the name of a ConfigMap in the RolloutManager namespace that contains a CA bundle.
+	// For OpenShift, create a ConfigMap labeled with config.openshift.io/inject-trusted-cabundle: "true"
+	// and reference it here (the injected key is typically ca-bundle.crt).
+	// +kubebuilder:validation:MinLength=1
+	ConfigMapName string `json:"configMapName"`
+
+	// ConfigMapKey is the key in the ConfigMap that holds the PEM-encoded CA bundle.
+	// Defaults to "ca-bundle.crt" (OpenShift trusted CA bundle injection).
+	// +optional
+	ConfigMapKey string `json:"configMapKey,omitempty"`
 }
 
 // RolloutManagerNetworkPolicySpec defines whether the operator should create NetworkPolicies.

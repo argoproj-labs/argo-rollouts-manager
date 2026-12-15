@@ -136,6 +136,10 @@ func generateDesiredRolloutsDeployment(cr rolloutsmanagerv1alpha1.RolloutManager
 		},
 	}
 
+	if vol, ok := trustedCAVolume(cr); ok {
+		desiredPodSpec.Volumes = append(desiredPodSpec.Volumes, vol)
+	}
+
 	return desiredDeployment, nil
 }
 
@@ -180,7 +184,10 @@ func (r *RolloutManagerReconciler) reconcileRolloutsDeployment(ctx context.Conte
 
 		log.Info("updating Deployment due to detected difference: " + deploymentsDifferent)
 
-		if !reflect.DeepEqual(normalizedActualDeployment.Spec.Selector, normalizedDesiredDeployment.Spec.Selector) {
+		// Only delete/recreate when normalize succeeded and the selector truly changed.
+		// A normalize error (e.g. volume-count transition when enabling systemCATrust) returns an
+		// empty Deployment whose nil selector would otherwise look like an immutable-field change.
+		if err == nil && !reflect.DeepEqual(normalizedActualDeployment.Spec.Selector, normalizedDesiredDeployment.Spec.Selector) {
 			// delete and recreate the Deployment if the .spec.selector field changes: this field is immutable.
 
 			log.Info("deleting and recreating Deployment, as the .spec.selector field of the Deployment has changed. Since this field is immutable, the Deployment needs to be recreated.")
@@ -374,7 +381,7 @@ func rolloutsContainer(cr rolloutsmanagerv1alpha1.RolloutManager) (corev1.Contai
 				Type: corev1.SeccompProfileTypeRuntimeDefault,
 			},
 		},
-		VolumeMounts: []corev1.VolumeMount{
+		VolumeMounts: append([]corev1.VolumeMount{
 			{
 				MountPath: "/home/argo-rollouts/plugin-bin",
 				Name:      "plugin-bin",
@@ -383,10 +390,61 @@ func rolloutsContainer(cr rolloutsmanagerv1alpha1.RolloutManager) (corev1.Contai
 				MountPath: "/tmp",
 				Name:      "tmp",
 			},
-		},
+		}, trustedCAVolumeMounts(cr)...),
 		Resources: *containerResources,
 	}, nil
 
+}
+
+// trustedCAVolume returns the ConfigMap volume used to inject additional CA certificates, if configured.
+func trustedCAVolume(cr rolloutsmanagerv1alpha1.RolloutManager) (corev1.Volume, bool) {
+	if cr.Spec.SystemCATrust == nil || cr.Spec.SystemCATrust.ConfigMapName == "" {
+		return corev1.Volume{}, false
+	}
+	key := cr.Spec.SystemCATrust.ConfigMapKey
+	if key == "" {
+		key = DefaultTrustedCAConfigMapKey
+	}
+	optional := false
+	defaultMode := corev1.ConfigMapVolumeSourceDefaultMode
+	return corev1.Volume{
+		Name: TrustedCAVolumeName,
+		VolumeSource: corev1.VolumeSource{
+			ConfigMap: &corev1.ConfigMapVolumeSource{
+				LocalObjectReference: corev1.LocalObjectReference{
+					Name: cr.Spec.SystemCATrust.ConfigMapName,
+				},
+				Items: []corev1.KeyToPath{
+					{
+						Key:  key,
+						Path: TrustedCAFileName,
+					},
+				},
+				DefaultMode: &defaultMode,
+				Optional:    &optional,
+			},
+		},
+	}, true
+}
+
+func trustedCAVolumeMounts(cr rolloutsmanagerv1alpha1.RolloutManager) []corev1.VolumeMount {
+	if _, ok := trustedCAVolume(cr); !ok {
+		return nil
+	}
+	return []corev1.VolumeMount{
+		{
+			Name:      TrustedCAVolumeName,
+			MountPath: TrustedCAMountPath,
+			ReadOnly:  true,
+		},
+	}
+}
+
+func expectedManagedVolumeCount(cr rolloutsmanagerv1alpha1.RolloutManager) int {
+	if _, ok := trustedCAVolume(cr); ok {
+		return 3
+	}
+	return 2
 }
 
 // One of the goals of an operator is to reconcile the live state of a resource on the cluster, with a target state for that resource. However, one of the challenges in doing so is that some fields of the resource will naturally differ from the values that are generated: for example, some field have default values which are only set after creation. This can make it challenging to compare the live/target status. Various strategies exist to handle.
@@ -440,7 +498,8 @@ func normalizeDeployment(inputParam appsv1.Deployment, cr rolloutsmanagerv1alpha
 	}
 
 	inputSpecVolumes := input.Spec.Template.Spec.Volumes
-	if inputSpecVolumes == nil || len(inputSpecVolumes) != 2 {
+	expectedVolumes := expectedManagedVolumeCount(cr)
+	if inputSpecVolumes == nil || len(inputSpecVolumes) != expectedVolumes {
 		return appsv1.Deployment{}, fmt.Errorf("missing .spec.template.spec.volumes")
 	}
 
@@ -467,7 +526,7 @@ func normalizeDeployment(inputParam appsv1.Deployment, cr rolloutsmanagerv1alpha
 				SecurityContext: &corev1.PodSecurityContext{
 					RunAsNonRoot: input.Spec.Template.Spec.SecurityContext.RunAsNonRoot,
 				},
-				Volumes: []corev1.Volume{inputSpecVolumes[0], inputSpecVolumes[1]},
+				Volumes: append([]corev1.Volume{}, inputSpecVolumes...),
 			},
 		},
 		Strategy: appsv1.DeploymentStrategy{
@@ -503,7 +562,8 @@ func normalizeDeployment(inputParam appsv1.Deployment, cr rolloutsmanagerv1alpha
 		return appsv1.Deployment{}, fmt.Errorf("incorrect security context")
 	}
 
-	if inputVolumeMounts == nil || len(inputVolumeMounts) != 2 {
+	expectedVolumeMounts := expectedManagedVolumeCount(cr)
+	if inputVolumeMounts == nil || len(inputVolumeMounts) != expectedVolumeMounts {
 		return appsv1.Deployment{}, fmt.Errorf("incorrect volume mounts")
 	}
 
@@ -598,20 +658,23 @@ func normalizeDeployment(inputParam appsv1.Deployment, cr rolloutsmanagerv1alpha
 			RunAsNonRoot:             inputSecurityContext.RunAsNonRoot,
 			SeccompProfile:           inputSecurityContext.SeccompProfile,
 		},
-		VolumeMounts: []corev1.VolumeMount{
-			{
-				Name:      inputVolumeMounts[0].Name,
-				MountPath: inputVolumeMounts[0].MountPath,
-			},
-			{
-				Name:      inputVolumeMounts[1].Name,
-				MountPath: inputVolumeMounts[1].MountPath,
-			},
-		},
+		VolumeMounts: normalizeVolumeMounts(inputVolumeMounts),
 	}}
 
 	return res, nil
 
+}
+
+func normalizeVolumeMounts(input []corev1.VolumeMount) []corev1.VolumeMount {
+	res := make([]corev1.VolumeMount, 0, len(input))
+	for _, vm := range input {
+		res = append(res, corev1.VolumeMount{
+			Name:      vm.Name,
+			MountPath: vm.MountPath,
+			ReadOnly:  vm.ReadOnly,
+		})
+	}
+	return res
 }
 
 // Confirm nil maps to empty map, to allow them to be compared by reflect.DeepEqual()
